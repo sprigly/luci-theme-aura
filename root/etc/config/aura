@@ -1,0 +1,3 @@
+config aura 'global'
+	option repo 'sprigly/luci-theme-aura'
+	option proxy ''

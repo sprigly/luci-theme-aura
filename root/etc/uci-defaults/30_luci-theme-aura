@@ -1,0 +1,6 @@
+#!/bin/sh
+uci -q batch <<-EOF >/dev/null
+	set luci.themes.Aura='/luci-static/aura'
+	commit luci
+EOF
+exit 0

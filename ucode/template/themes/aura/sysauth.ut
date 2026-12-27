@@ -1,0 +1,219 @@
+{#
+ luci-theme-aura — Dedicated frosted-glass login page for OpenWrt 25.12+
+ Supports standard credentials plus OpenWrt 25.12 auth_plugin / auth_fields.
+-#}
+
+{%
+	import { access, readfile } from 'fs';
+
+	const aura_version = trim(readfile('/usr/share/ucode/luci/template/themes/aura/version') ?? '1.0.0') || '1.0.0';
+	const boardinfo = ubus.call('system', 'board') ?? {};
+	const hostname = striptags(boardinfo.hostname ?? 'OpenWrt');
+	const model = striptags(boardinfo.model ?? 'OpenWrt Router');
+	const release_desc = striptags(boardinfo.release?.version ?? version?.distversion ?? 'OpenWrt');
+
+	let bg_url = null;
+	for (let ext in ['webp', 'jpg', 'jpeg', 'png']) {
+		if (access('/www/luci-static/aura/bg.' + ext)) {
+			bg_url = media + '/bg.' + ext;
+			break;
+		}
+	}
+
+	http.prepare_content('text/html; charset=UTF-8');
+-%}
+
+<!DOCTYPE html>
+<html lang="{{ dispatcher.lang }}" data-theme-pref="auto" data-darkmode="false">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+	<meta name="theme-color" id="aura-meta-theme" content="#5856d6">
+	<meta name="darkreader-lock">
+	<title>{{ hostname }} — {{ _('Authorization Required') }}</title>
+	<script>
+	(function() {
+		var root = document.documentElement;
+		var meta = document.getElementById('aura-meta-theme');
+		var mq = window.matchMedia('(prefers-color-scheme: dark)');
+		var pref = 'auto';
+		try {
+			var saved = localStorage.getItem('aura-theme');
+			if (saved === 'light' || saved === 'dark' || saved === 'auto') pref = saved;
+		} catch (e) {}
+		function apply(mode) {
+			var isDark = (mode === 'dark') || (mode === 'auto' && mq.matches);
+			root.setAttribute('data-theme-pref', mode);
+			root.setAttribute('data-darkmode', isDark ? 'true' : 'false');
+			if (meta) meta.setAttribute('content', isDark ? '#0f1424' : '#4f7cff');
+		}
+		apply(pref);
+		window.__auraApplyTheme = apply;
+		window.__auraGetThemePref = function() {
+			return root.getAttribute('data-theme-pref') || 'auto';
+		};
+		if (mq.addEventListener) {
+			mq.addEventListener('change', function() {
+				if (window.__auraGetThemePref() === 'auto') apply('auto');
+			});
+		}
+	})();
+	</script>
+	<link rel="icon" href="{{ media }}/logo.svg" type="image/svg+xml">
+	<link rel="stylesheet" href="{{ media }}/cascade.css?v={{ aura_version }}">
+	{% if (auth_assets): %}
+		{% for (let asset in auth_assets): %}
+			{% if (asset.type == 'style'): %}
+			<link rel="stylesheet" href="{{ asset.src }}">
+			{% endif %}
+		{% endfor %}
+	{% endif %}
+</head>
+
+<body class="lang_{{ dispatcher.lang }} aura-login-body">
+	<div class="aura-login-bg" aria-hidden="true">
+		{% if (bg_url): %}
+		<img class="aura-bg-image" src="{{ bg_url }}" alt="">
+		<div class="aura-login-scrim"></div>
+		{% else %}
+		<div class="aura-login-mesh"></div>
+		<div class="aura-login-orb orb-a"></div>
+		<div class="aura-login-orb orb-b"></div>
+		<div class="aura-login-orb orb-c"></div>
+		{% endif %}
+	</div>
+
+	<button type="button" class="aura-login-theme-btn" id="aura-login-theme-btn" title="切换深浅模式" aria-label="切换深浅模式">
+		<span id="aura-login-theme-icon" aria-hidden="true"></span>
+		<span id="aura-login-theme-label">自动</span>
+	</button>
+
+	<main class="aura-login-stage">
+		<section class="aura-login-card">
+			<div class="aura-login-head">
+				<div class="aura-login-logo">
+					<img src="{{ media }}/logo.svg" alt="" width="44" height="44">
+				</div>
+				<h1 class="aura-login-title">{{ hostname }}</h1>
+				<p class="aura-login-sub">{{ model }} · OpenWrt {{ release_desc }}</p>
+			</div>
+
+			<form class="aura-login-form" method="post" action="{{ entityencode(http.getenv('REQUEST_URI') || '/', true) }}">
+				{% if (fuser && !auth_plugin): %}
+				<div class="aura-login-alert" role="alert">
+					{{ _('Invalid username and/or password! Please try again.') }}
+				</div>
+				{% endif %}
+
+				{% if (auth_message): %}
+				<div class="aura-login-alert" role="alert">
+					{{ auth_message }}
+				</div>
+				{% endif %}
+
+				<div class="aura-field">
+					<label for="luci_username">{{ _('Username') }}</label>
+					<div class="aura-input-wrap">
+						<svg class="aura-field-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+						<input id="luci_username" name="luci_username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="{{ entityencode(_('Username'), true) }}" value="{{ entityencode(duser ?? 'root', true) }}">
+					</div>
+				</div>
+
+				<div class="aura-field">
+					<label for="luci_password">{{ _('Password') }}</label>
+					<div class="aura-input-wrap">
+						<svg class="aura-field-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+						<input id="luci_password" name="luci_password" type="password" autocomplete="current-password" placeholder="{{ entityencode(_('Password'), true) }}">
+						<button type="button" class="aura-pwd-toggle" id="aura-pwd-toggle" aria-label="显示密码">
+							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+						</button>
+					</div>
+				</div>
+
+				{% if (auth_fields): %}
+					{% for (let field in auth_fields): %}
+					<div class="aura-field">
+						<label for="{{ entityencode(field.name, true) }}">{{ entityencode(_(field.label || field.name)) }}</label>
+						<div class="aura-input-wrap">
+							<input id="{{ entityencode(field.name, true) }}" name="{{ entityencode(field.name, true) }}" type="{{ entityencode(field.type ?? 'text', true) }}"
+								placeholder="{{ entityencode(_(field.label ?? field.placeholder ?? field.name), true) }}"
+								{% if (field.inputmode): %}inputmode="{{ entityencode(field.inputmode, true) }}"{% endif %}
+								{% if (field.pattern): %}pattern="{{ entityencode(field.pattern, true) }}"{% endif %}
+								{% if (field.maxlength): %}maxlength="{{ entityencode('' + field.maxlength, true) }}"{% endif %}
+								{% if (field.autocomplete): %}autocomplete="{{ entityencode(field.autocomplete, true) }}"{% endif %}
+								{% if (field.required): %}required{% endif %}>
+						</div>
+					</div>
+					{% endfor %}
+				{% endif %}
+
+				{% if (auth_html): %}
+				<div class="aura-auth-plugin">{{ auth_html }}</div>
+				{% endif %}
+
+				<button type="submit" class="aura-login-submit">{{ _('Log in') }}</button>
+			</form>
+
+			<div class="aura-login-foot">
+				<span>Aura Glass Theme</span>
+				<span>·</span>
+				<span>{{ version?.distname ?? 'OpenWrt' }} {{ release_desc }}</span>
+			</div>
+		</section>
+	</main>
+
+	{% if (auth_assets): %}
+		{% for (let asset in auth_assets): %}
+			{% if (asset.type == 'script'): %}
+			<script src="{{ asset.src }}"></script>
+			{% endif %}
+		{% endfor %}
+	{% endif %}
+
+	<script>
+	(function() {
+		var pwd = document.getElementById('luci_password');
+		var user = document.getElementById('luci_username');
+		if (pwd && user && user.value) pwd.focus();
+		else if (user) user.focus();
+
+		var eye = document.getElementById('aura-pwd-toggle');
+		if (eye && pwd) {
+			eye.addEventListener('click', function() {
+				var showing = pwd.type === 'text';
+				pwd.type = showing ? 'password' : 'text';
+				eye.classList.toggle('active', !showing);
+			});
+		}
+
+		var btn = document.getElementById('aura-login-theme-btn');
+		var iconEl = document.getElementById('aura-login-theme-icon');
+		var labelEl = document.getElementById('aura-login-theme-label');
+		var icons = {
+			auto: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3v18"/><path d="M12 7.5a4.5 4.5 0 0 1 0 9"/></svg>',
+			light: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
+			dark: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>'
+		};
+		var labels = { auto: '跟随系统', light: '浅色磨砂', dark: '深色磨砂' };
+		var order = ['auto', 'light', 'dark'];
+
+		function syncBtn() {
+			var pref = window.__auraGetThemePref ? window.__auraGetThemePref() : 'auto';
+			if (iconEl) iconEl.innerHTML = icons[pref] || icons.auto;
+			if (labelEl) labelEl.textContent = labels[pref] || labels.auto;
+		}
+		syncBtn();
+
+		if (btn) {
+			btn.addEventListener('click', function() {
+				var cur = window.__auraGetThemePref ? window.__auraGetThemePref() : 'auto';
+				var next = order[(order.indexOf(cur) + 1) % order.length];
+				try { localStorage.setItem('aura-theme', next); } catch (e) {}
+				if (window.__auraApplyTheme) window.__auraApplyTheme(next);
+				syncBtn();
+			});
+		}
+	})();
+	</script>
+</body>
+</html>

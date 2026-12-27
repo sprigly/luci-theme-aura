@@ -1,0 +1,17 @@
+{
+	"luci-theme-aura": {
+		"description": "Grant access to Aura theme settings and online updater",
+		"read": {
+			"file": {
+				"/usr/libexec/aura-updater": [ "exec" ]
+			},
+			"uci": [ "aura", "luci" ]
+		},
+		"write": {
+			"file": {
+				"/usr/libexec/aura-updater": [ "exec" ]
+			},
+			"uci": [ "aura", "luci" ]
+		}
+	}
+}

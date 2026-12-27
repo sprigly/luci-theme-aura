@@ -1,0 +1,379 @@
+#!/usr/bin/ucode
+'use strict';
+
+import { access, open, popen, readfile, stat, writefile } from 'fs';
+import { cursor } from 'uci';
+
+const DEFAULT_REPO = 'sprigly/luci-theme-aura';
+const VERSION_FILE = '/usr/share/ucode/luci/template/themes/aura/version';
+const STATIC_DIR = '/www/luci-static/aura';
+
+function emit(obj, code) {
+	printf('%J\n', obj);
+	exit(code ?? 0);
+}
+
+function get_config() {
+	let repo = DEFAULT_REPO;
+	let proxy = '';
+	let active_theme = '';
+	let cfg = cursor();
+
+	if (access('/etc/config/aura')) {
+		let r = trim(cfg.get('aura', 'global', 'repo') ?? '');
+		let p = trim(cfg.get('aura', 'global', 'proxy') ?? '');
+		if (match(r, /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/))
+			repo = r;
+		if (match(p, /^https?:\/\/[A-Za-z0-9._~:\/?#@!$&'()*+,;=%-]+$/))
+			proxy = p;
+	}
+
+	active_theme = trim(cfg.get('luci', 'main', 'mediaurlbase') ?? '');
+	return { repo, proxy, active_theme };
+}
+
+function get_local_version() {
+	let v = trim(readfile(VERSION_FILE) ?? '1.0.0');
+	return v ? replace(v, /^v/, '') : '1.0.0';
+}
+
+function find_custom_bg() {
+	for (let ext in ['webp', 'jpg', 'jpeg', 'png']) {
+		let p = `${STATIC_DIR}/bg.${ext}`;
+		if (access(p))
+			return `/luci-static/aura/bg.${ext}`;
+	}
+	return null;
+}
+
+function parse_semver(ver) {
+	let clean = replace(trim(ver ?? '0.0.0'), /^v/, '');
+	let m = match(clean, /^(\d+)\.(\d+)\.(\d+)/);
+	if (!m) return [0, 0, 0];
+	return [+m[1], +m[2], +m[3]];
+}
+
+function is_newer(local_v, remote_v) {
+	let a = parse_semver(local_v);
+	let b = parse_semver(remote_v);
+	for (let i = 0; i < 3; i++) {
+		if (b[i] > a[i]) return true;
+		if (b[i] < a[i]) return false;
+	}
+	return false;
+}
+
+function apply_proxy(url, proxy) {
+	if (!proxy) return url;
+	let base = replace(proxy, /\/+$/, '');
+	return `${base}/${url}`;
+}
+
+function fetch_text(url) {
+	let cmd;
+	if (access('/usr/bin/curl') || access('/bin/curl')) {
+		cmd = ['curl', '-fsSL', '--connect-timeout', '10', '--max-time', '20',
+			'-H', 'Accept: application/vnd.github+json',
+			'-H', 'User-Agent: luci-theme-aura-updater',
+			url];
+	} else {
+		cmd = ['uclient-fetch', '-q', '--timeout=15', '-O', '-', url];
+	}
+
+	let quoted = join(' ', map(cmd, (arg) => `'${replace(arg, /'/g, "'\\''")}'`));
+	let proc = popen(quoted + ' 2>/dev/null', 'r');
+	if (!proc) return null;
+	let body = proc.read('all');
+	let rc = proc.close();
+	if (rc != 0 || !body) return null;
+	return body;
+}
+
+function download_file(url, dest) {
+	let rc;
+	if (access('/usr/bin/curl') || access('/bin/curl')) {
+		rc = system(['curl', '-fsSL', '--connect-timeout', '12', '--max-time', '60',
+			'-H', 'User-Agent: luci-theme-aura-updater',
+			'-o', dest, url]);
+	} else {
+		rc = system(['uclient-fetch', '-q', '--timeout=45', '-O', dest, url]);
+	}
+	return rc == 0 && access(dest);
+}
+
+function sha256_file(path) {
+	let proc = popen(`sha256sum '${replace(path, /'/g, "'\\''")}' 2>/dev/null`, 'r');
+	if (!proc) return null;
+	let out = trim(proc.read('all') ?? '');
+	proc.close();
+	let m = match(out, /^([0-9a-fA-F]{64})\s+/);
+	return m ? lc(m[1]) : null;
+}
+
+function do_status() {
+	let conf = get_config();
+	let bg = find_custom_bg();
+	emit({
+		ok: true,
+		local_version: get_local_version(),
+		repo: conf.repo,
+		proxy: conf.proxy,
+		active_theme: conf.active_theme,
+		is_active: conf.active_theme == '/luci-static/aura',
+		has_custom_bg: bg != null,
+		bg_url: bg
+	});
+}
+
+function query_latest(conf) {
+	let api_url = `https://api.github.com/repos/${conf.repo}/releases/latest`;
+	let raw = fetch_text(api_url);
+	if (!raw && conf.proxy)
+		raw = fetch_text(apply_proxy(api_url, conf.proxy));
+
+	let local_v = get_local_version();
+
+	if (raw) {
+		let data = null;
+		try { data = json(raw); } catch (e) { data = null; }
+		if (data && data.tag_name) {
+			let tag = trim(data.tag_name);
+			let latest_v = replace(tag, /^v/, '');
+			let tarball_url = null;
+			let checksum_url = null;
+			let tarball_name = null;
+
+			for (let asset in (data.assets ?? [])) {
+				if (match(asset.name ?? '', /^luci-theme-aura-.*\.tar\.gz$/)) {
+					tarball_url = asset.browser_download_url;
+					tarball_name = asset.name;
+				} else if ((asset.name ?? '') == 'SHA256SUMS') {
+					checksum_url = asset.browser_download_url;
+				}
+			}
+
+			return {
+				ok: true,
+				source: 'release',
+				repo: conf.repo,
+				local_version: local_v,
+				latest_version: latest_v,
+				tag: tag,
+				update_available: is_newer(local_v, latest_v),
+				published_at: data.published_at ?? '',
+				release_url: data.html_url ?? `https://github.com/${conf.repo}/releases`,
+				release_notes: trim(data.body ?? ''),
+				tarball_url: tarball_url,
+				tarball_name: tarball_name,
+				checksum_url: checksum_url
+			};
+		}
+	}
+
+	/* Fallback: read raw VERSION from main branch */
+	let ver_url = apply_proxy(`https://raw.githubusercontent.com/${conf.repo}/main/VERSION`, conf.proxy);
+	let raw_ver = fetch_text(ver_url);
+	if (!raw_ver)
+		return { ok: false, error: '无法连接到 GitHub 检查更新，请检查网络或配置更新加速前缀。', local_version: local_v, repo: conf.repo };
+
+	let latest_v = replace(trim(raw_ver), /^v/, '');
+	return {
+		ok: true,
+		source: 'branch',
+		repo: conf.repo,
+		local_version: local_v,
+		latest_version: latest_v,
+		tag: 'v' + latest_v,
+		update_available: is_newer(local_v, latest_v),
+		published_at: '',
+		release_url: `https://github.com/${conf.repo}`,
+		release_notes: '',
+		tarball_url: `https://github.com/${conf.repo}/archive/refs/heads/main.tar.gz`,
+		tarball_name: 'main.tar.gz',
+		checksum_url: null
+	};
+}
+
+function do_check() {
+	let conf = get_config();
+	let res = query_latest(conf);
+	emit(res, res.ok ? 0 : 1);
+}
+
+function do_update(force_flag) {
+	let conf = get_config();
+	let info = query_latest(conf);
+	if (!info.ok)
+		emit(info, 1);
+
+	if (!info.update_available && !force_flag) {
+		emit({
+			ok: true,
+			updated: false,
+			local_version: info.local_version,
+			latest_version: info.latest_version,
+			message: `当前已是最新版本 v${info.local_version}`
+		});
+	}
+
+	if (!info.tarball_url)
+		emit({ ok: false, error: '最新 Release 缺少主题压缩包附件，请稍后重试。' }, 1);
+
+	let work = '/tmp/aura-update';
+	let backup = '/tmp/aura-backup';
+	system(['rm', '-rf', work, backup]);
+	system(['mkdir', '-p', work, `${work}/extract`, backup]);
+
+	let dl_tar = apply_proxy(info.tarball_url, conf.proxy);
+	let tar_path = `${work}/release.tar.gz`;
+	if (!download_file(dl_tar, tar_path)) {
+		if (!conf.proxy || !download_file(info.tarball_url, tar_path)) {
+			system(['rm', '-rf', work]);
+			emit({ ok: false, error: '下载更新包失败，请检查网络或配置加速代理。' }, 1);
+		}
+	}
+
+	/* Verify SHA256 if Release provides SHA256SUMS */
+	if (info.checksum_url && info.tarball_name) {
+		let dl_sum = apply_proxy(info.checksum_url, conf.proxy);
+		let sum_path = `${work}/SHA256SUMS`;
+		if (!download_file(dl_sum, sum_path)) {
+			if (conf.proxy) download_file(info.checksum_url, sum_path);
+		}
+		if (access(sum_path)) {
+			let sums = readfile(sum_path) ?? '';
+			let expected = null;
+			for (let line in split(sums, /\r?\n/)) {
+				let m = match(trim(line), /^([0-9a-fA-F]{64})\s+\*?(.+)$/);
+				if (m && trim(m[2]) == info.tarball_name) {
+					expected = lc(m[1]);
+					break;
+				}
+			}
+			let actual = sha256_file(tar_path);
+			if (expected && (!actual || actual != expected)) {
+				system(['rm', '-rf', work]);
+				emit({ ok: false, error: '更新包 SHA256 校验失败，已中止安装。' }, 1);
+			}
+		}
+	}
+
+	if (system(['tar', '-C', `${work}/extract`, '-xzf', tar_path]) != 0) {
+		system(['rm', '-rf', work]);
+		emit({ ok: false, error: '解压更新包失败。' }, 1);
+	}
+
+	/* Locate extracted root (either flat or single top-level directory) */
+	let src = `${work}/extract`;
+	if (!access(`${src}/ucode/template/themes/aura/header.ut`)) {
+		let proc = popen(`find '${src}' -maxdepth 2 -name header.ut 2>/dev/null | head -n 1`, 'r');
+		let found = proc ? trim(proc.read('all') ?? '') : '';
+		if (proc) proc.close();
+		if (found)
+			src = replace(found, /\/ucode\/template\/themes\/aura\/header\.ut$/, '');
+	}
+
+	if (!access(`${src}/ucode/template/themes/aura/header.ut`) || !access(`${src}/htdocs/luci-static/aura/cascade.css`)) {
+		system(['rm', '-rf', work]);
+		emit({ ok: false, error: '更新包结构无效，未找到 Aura 主题文件。' }, 1);
+	}
+
+	/* Backup current theme files before installing */
+	let backup_sh = `
+		mkdir -p "${backup}/tpl" "${backup}/static" "${backup}/res"
+		cp -a /usr/share/ucode/luci/template/themes/aura/. "${backup}/tpl/" 2>/dev/null || true
+		cp -a /www/luci-static/aura/. "${backup}/static/" 2>/dev/null || true
+		cp -a /www/luci-static/resources/menu-aura.js "${backup}/res/" 2>/dev/null || true
+		cp -a /www/luci-static/resources/view/system/aura.js "${backup}/res/" 2>/dev/null || true
+	`;
+	system(['sh', '-c', backup_sh]);
+
+	/* Install new files while preserving user custom wallpaper bg.* */
+	let install_sh = `
+		set -e
+		mkdir -p /usr/share/ucode/luci/template/themes/aura \
+		         /www/luci-static/aura \
+		         /www/luci-static/resources/view/system \
+		         /usr/share/luci/menu.d \
+		         /usr/share/rpcd/acl.d \
+		         /usr/libexec
+		cp -f "${src}"/ucode/template/themes/aura/* /usr/share/ucode/luci/template/themes/aura/
+		cp -f "${src}"/htdocs/luci-static/aura/* /www/luci-static/aura/
+		cp -f "${src}"/htdocs/luci-static/resources/menu-aura.js /www/luci-static/resources/
+		if [ -f "${src}/htdocs/luci-static/resources/view/system/aura.js" ]; then
+			cp -f "${src}/htdocs/luci-static/resources/view/system/aura.js" /www/luci-static/resources/view/system/
+		fi
+		if [ -f "${src}/root/usr/share/luci/menu.d/luci-theme-aura.json" ]; then
+			cp -f "${src}/root/usr/share/luci/menu.d/luci-theme-aura.json" /usr/share/luci/menu.d/
+		fi
+		if [ -f "${src}/root/usr/share/rpcd/acl.d/luci-theme-aura.json" ]; then
+			cp -f "${src}/root/usr/share/rpcd/acl.d/luci-theme-aura.json" /usr/share/rpcd/acl.d/
+		fi
+		if [ -f "${src}/root/usr/libexec/aura-updater" ]; then
+			cp -f "${src}/root/usr/libexec/aura-updater" /usr/libexec/aura-updater
+			chmod 0755 /usr/libexec/aura-updater
+		fi
+		printf '%s\n' "${info.latest_version}" > "${VERSION_FILE}"
+		chmod 0644 /usr/share/ucode/luci/template/themes/aura/* /www/luci-static/aura/* /www/luci-static/resources/menu-aura.js
+		rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache
+	`;
+
+	if (system(['sh', '-c', install_sh]) != 0) {
+		/* Automatic rollback on failure */
+		let rollback_sh = `
+			cp -af "${backup}/tpl/." /usr/share/ucode/luci/template/themes/aura/ 2>/dev/null || true
+			cp -af "${backup}/static/." /www/luci-static/aura/ 2>/dev/null || true
+			cp -af "${backup}/res/menu-aura.js" /www/luci-static/resources/ 2>/dev/null || true
+			cp -af "${backup}/res/aura.js" /www/luci-static/resources/view/system/ 2>/dev/null || true
+		`;
+		system(['sh', '-c', rollback_sh]);
+		system(['rm', '-rf', work, backup]);
+		emit({ ok: false, error: '安装新版本时出错，已自动回滚到原有版本。' }, 1);
+	}
+
+	system(['rm', '-rf', work, backup]);
+	emit({
+		ok: true,
+		updated: true,
+		old_version: info.local_version,
+		new_version: info.latest_version,
+		message: `已成功更新到 v${info.latest_version}`
+	});
+}
+
+function do_set_proxy(val) {
+	let p = trim(val ?? '');
+	if (p != '' && !match(p, /^https?:\/\/[A-Za-z0-9._~:\/?#@!$&'()*+,;=%-]+$/))
+		emit({ ok: false, error: '代理地址格式无效，请以 http:// 或 https:// 开头，或留空。' }, 1);
+
+	if (!access('/etc/config/aura'))
+		writefile('/etc/config/aura', `config aura 'global'\n\toption repo '${DEFAULT_REPO}'\n\toption proxy ''\n`);
+
+	let cfg = cursor();
+	cfg.set('aura', 'global', 'proxy', p);
+	cfg.commit('aura');
+	emit({ ok: true, proxy: p, message: p ? '已保存更新加速前缀' : '已切换为直连 GitHub' });
+}
+
+function do_activate() {
+	let cfg = cursor();
+	cfg.set('luci', 'themes', 'Aura', '/luci-static/aura');
+	cfg.set('luci', 'main', 'mediaurlbase', '/luci-static/aura');
+	cfg.commit('luci');
+	system(['rm', '-rf', '/tmp/luci-indexcache*', '/tmp/luci-modulecache']);
+	emit({ ok: true, active_theme: '/luci-static/aura', message: '已切换默认主题为 Aura' });
+}
+
+let action = ARGV[0] ?? 'status';
+if (action == 'status')
+	do_status();
+else if (action == 'check')
+	do_check();
+else if (action == 'update')
+	do_update(ARGV[1] == '--force');
+else if (action == 'set-proxy')
+	do_set_proxy(ARGV[1] ?? '');
+else if (action == 'activate')
+	do_activate();
+else
+	emit({ ok: false, error: `Unknown command: ${action}` }, 1);

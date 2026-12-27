@@ -1,0 +1,66 @@
+name: Release Aura Theme
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0). Leave empty to use v + VERSION file.'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate JS, JSON and shell scripts
+        run: |
+          node --check htdocs/luci-static/resources/menu-aura.js
+          node --check htdocs/luci-static/resources/view/system/aura.js
+          python3 -m json.tool root/usr/share/luci/menu.d/luci-theme-aura.json > /dev/null
+          python3 -m json.tool root/usr/share/rpcd/acl.d/luci-theme-aura.json > /dev/null
+          sh -n install.sh
+          sh -n root/etc/uci-defaults/30_luci-theme-aura
+
+      - name: Resolve release tag & build release archive
+        id: pkg
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="v$(tr -d ' \r\n' < VERSION)"
+          fi
+          VER="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+          mkdir -p dist stage/luci-theme-aura
+          cp -r ucode htdocs root LICENSE README.md Makefile install.sh stage/luci-theme-aura/
+          printf '%s\n' "${VER}" > stage/luci-theme-aura/VERSION
+          printf '%s\n' "${VER}" > stage/luci-theme-aura/ucode/template/themes/aura/version
+
+          TAR_NAME="luci-theme-aura-${TAG}.tar.gz"
+          tar -C stage -czf "dist/${TAR_NAME}" luci-theme-aura
+          (cd dist && sha256sum "${TAR_NAME}" > SHA256SUMS)
+          ls -lh dist/
+          cat dist/SHA256SUMS
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.pkg.outputs.tag }}
+          name: Aura Glass Theme ${{ steps.pkg.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/luci-theme-aura-*.tar.gz
+            dist/SHA256SUMS
