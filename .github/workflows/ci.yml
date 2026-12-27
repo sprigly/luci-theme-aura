@@ -1,0 +1,67 @@
+name: ci
+
+# Aura Glass Theme 标准化构建与校验流水线（参考 sprigly/TinyLane，详见 docs/RELEASING.md）
+
+on:
+  push:
+    branches: [main, develop, 'feature/**']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate-and-pack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 校验版本号一致性与文件完整性
+        run: |
+          VER=$(tr -d ' \r\n' < VERSION)
+          TPL_VER=$(tr -d ' \r\n' < ucode/template/themes/aura/version)
+          MK_VER=$(sed -nE 's/^PKG_VERSION:=(.+)$/\1/p' Makefile | tr -d ' \r\n')
+          echo "VERSION=$VER | template=$TPL_VER | Makefile=$MK_VER"
+          if [ "$VER" != "$TPL_VER" ] || [ "$VER" != "$MK_VER" ]; then
+            echo "::error::VERSION / template version / Makefile PKG_VERSION 不一致"
+            exit 1
+          fi
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      - name: 校验前端 JS、JSON、Shell 与隐私检查
+        run: |
+          node --check htdocs/luci-static/resources/menu-aura.js
+          node --check htdocs/luci-static/resources/view/system/aura.js
+          python3 -m json.tool root/usr/share/luci/menu.d/luci-theme-aura.json > /dev/null
+          python3 -m json.tool root/usr/share/rpcd/acl.d/luci-theme-aura.json > /dev/null
+          sh -n install.sh
+          bash -n deploy.sh
+          sh -n root/etc/uci-defaults/30_luci-theme-aura
+          echo "CSS size: $(wc -c < htdocs/luci-static/aura/cascade.css) bytes (gzip: $(gzip -9 -n -c htdocs/luci-static/aura/cascade.css | wc -c) bytes)"
+
+      - name: 构建确定性发行包与 SHA256SUMS
+        run: |
+          mkdir -p dist stage/luci-theme-aura
+          cp -r ucode htdocs root LICENSE README.md README.en.md CHANGELOG.md Makefile VERSION install.sh stage/luci-theme-aura/
+          TAR_NAME="luci-theme-aura-v${VER}.tar.gz"
+          tar -C stage --sort=name --mtime='UTC 2026-01-01' --owner=0 --group=0 --numeric-owner -cf - luci-theme-aura \
+            | gzip -9 -n > "dist/${TAR_NAME}"
+          (cd dist && sha256sum "${TAR_NAME}" > SHA256SUMS)
+          cat > dist/BUILD_INFO.txt <<EOF
+          version=v${VER}
+          run_number=${GITHUB_RUN_NUMBER}
+          commit=${GITHUB_SHA}
+          ref=${GITHUB_REF}
+          built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          EOF
+          ls -lh dist/
+          cat dist/SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: luci-theme-aura-v${{ env.VER }}-build${{ github.run_number }}-${{ env.SHORT_SHA }}
+          path: dist/*
+          retention-days: 14

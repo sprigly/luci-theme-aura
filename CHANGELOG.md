@@ -1,0 +1,64 @@
+# 更新记录
+
+每个版本按统一发行规范记录：新增功能、修复与改进、已知问题、升级注意事项（详见 [`docs/RELEASING.md`](docs/RELEASING.md)）。
+
+## 1.1.0 — 2026-12-27
+
+**OpenWrt 25.12 · ucode LuCI · 亮暗双色毛玻璃 · 自检回滚在线更新**
+
+本版本全面对齐姊妹项目 [TinyLane](https://github.com/sprigly/TinyLane) 的工程与发行体系，升级内置在线更新引擎支持 **SemVer 预发布通道隔离、GitHub `ETag` 条件缓存、闪存余量预检、换版 4 项模板/HTTP 自动自检与失败自动回滚**，并在 LuCI 后台开放一键「退回上一版」与「跳过当前版本」；同时补齐完整的中英双语 README、AI 自动部署指南与 CI/Release 双流水线。
+
+### 新增功能
+
+- **自检回滚在线更新引擎（`aura-updater`）**：
+  - 支持标准 SemVer 比较（`alpha.N < beta.N < rc.N < 正式版`）与「接收测试版推送」通道开关（默认关闭，正式版通道严格隔离）；
+  - 接入 GitHub Releases **`ETag` 条件请求缓存**（`/tmp/aura-update-cache.json`），重复检查更新命中 304 零配额消耗；
+  - 换版前自动核查 `/overlay` 可用闪存空间（至少需 300 KB），并将上一版打包备份至 `/etc/aura/prev/`（闪存紧张时自动退至内存 `/tmp/aura-prev/`）；
+  - 换版后自动执行 **4 项本地自检**（`ucode -T -c` 编译校验 3 个 `.ut` 模板 + `uhttpd` 本地验证静态 CSS/JS 可访问），任一项不通过立即自动回滚到上一版；
+  - LuCI「系统 → Aura Theme」面板新增 **「退回上一版」**、**「跳过这个版本」** 与 **「接收测试版推送」** 开关，并实时展示 `/overlay` 剩余空间与备份位置。
+- **CI 与 Release 双工作流**：
+  - 新增 `.github/workflows/ci.yml`，每次提交自动校验版本一致性、JS/JSON/Shell 语法并产出确定性打包 Artifact；
+  - 升级 `.github/workflows/release.yml`，自动识别预发布标签并从 `CHANGELOG.md` 提取对应章节作为 GitHub Release 说明。
+- **完整文档与 AI 自动部署支持**：
+  - 新增英文文档 [`README.en.md`](README.en.md)、AI 自动部署指南 [`docs/AI-DEPLOY.md`](docs/AI-DEPLOY.md) 与发行规范 [`docs/RELEASING.md`](docs/RELEASING.md)。
+
+### 修复与改进
+
+- 统一使用 `--sort=name --mtime='UTC 2026-01-01'` 与 `gzip -9 -n` 进行确定性归档，保证相同源码产出逐字节一致的 `SHA256SUMS`。
+- 完善 `deploy.sh` 隐私隔离，中转与目标路由器地址通过本地 `.deploy.env`（已加入 `.gitignore`）管理。
+
+### 已知问题
+
+- 暂无已知阻塞性问题；在极老旧浏览器（不支持 `backdrop-filter`）下会自动退化为高可读半透明卡片，不影响功能使用。
+
+### 升级注意事项
+
+- 完全兼容 `1.0.0` / `1.0.1` 安装与自定义背景壁纸（`/www/luci-static/aura/bg.*`）；已在 `1.0.1` 的路由器可直接在「系统 → Aura Theme → 检查更新」一键升级至 `v1.1.0`。
+
+## 1.0.1 — 2026-12-27
+
+**OpenWrt 25.12 · ucode LuCI · 修复在线更新解压路径查找**
+
+### 修复与改进
+
+- 修复 `aura-updater` 与 `install.sh` 解压后查找 `ucode/template/themes/aura/header.ut` 时 `-maxdepth 2` 过浅导致校验误报的问题，调整为 `-maxdepth 7`。
+
+### 已知问题
+
+- 无。
+
+### 升级注意事项
+
+- 建议 `v1.0.0` 用户使用 `install.sh` 升级一次，此后均可直接在 LuCI 后台一键在线升级。
+
+## 1.0.0 — 2026-12-27
+
+**OpenWrt 25.12 · ucode LuCI · 首个正式发行版**
+
+### 新增功能
+
+- **macOS / iOS 毛玻璃视觉体系**：日间极光磨砂与夜间暮光磨砂双套配色，默认跟随系统深浅色，顶栏与登录页均支持一键切换并持久化保存。
+- **悬浮导航与移动端适配**：PC 端悬浮毛玻璃侧边栏 + 悬浮状态顶栏；手机端（`<= 960px`）自动变为滑出式抽屉菜单，窄屏表格自动卡片化展示。
+- **独立极光登录页**：内置密码可见性切换，原生支持 OpenWrt 25.12 `auth_plugin` / `auth_fields`。
+- **完整 LuCI 25.12 原生组件覆盖**：覆盖全部表单、下拉框、动态列表、进度条、弹窗、选项卡、接口卡片、防火墙区域标签与实时 SVG 图表，同步映射 OpenWrt 标准 CSS 变量与 `data-darkmode`。
+- **自定义壁纸扩展**：支持将图片放入 `/www/luci-static/aura/bg.webp`（或 `.jpg` / `.png`）自动替换默认极光背景，零外部 CDN 依赖。

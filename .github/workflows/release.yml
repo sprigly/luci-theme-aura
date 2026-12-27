@@ -1,4 +1,7 @@
-name: Release Aura Theme
+name: release
+
+# Aura Glass Theme 正式版与预发布自动发行流水线（参考 sprigly/TinyLane，详见 docs/RELEASING.md）
+# - 推送 Tag vX.Y.Z（或 vX.Y.Z-beta.N / vX.Y.Z-rc.N）自动校验、确定性打包、提取 CHANGELOG.md 并发布 GitHub Release
 
 on:
   push:
@@ -7,60 +10,101 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.0.0). Leave empty to use v + VERSION file.'
+        description: 'Release tag (e.g. v1.1.0). Leave empty to use v + VERSION file.'
         required: false
         default: ''
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-and-release:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Validate JS, JSON and shell scripts
+      - name: 解析版本号与校验一致性
+        id: meta
+        run: |
+          FILE_VER=$(tr -d ' \r\n' < VERSION)
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            TAG_VER="${TAG#v}"
+            if [ "$TAG_VER" != "$FILE_VER" ]; then
+              echo "::error::Tag ${TAG} 与 VERSION (${FILE_VER}) 不一致，中止发布"
+              exit 1
+            fi
+          elif [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+            TAG_VER="${TAG#v}"
+          else
+            TAG="v${FILE_VER}"
+            TAG_VER="${FILE_VER}"
+          fi
+
+          PRERELEASE="false"
+          case "$TAG_VER" in
+            *-alpha*|*-beta*|*-rc*) PRERELEASE="true" ;;
+          esac
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG_VER}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Publishing ${TAG} (prerelease=${PRERELEASE})"
+
+      - name: 校验 JS、JSON 与 Shell 脚本
         run: |
           node --check htdocs/luci-static/resources/menu-aura.js
           node --check htdocs/luci-static/resources/view/system/aura.js
           python3 -m json.tool root/usr/share/luci/menu.d/luci-theme-aura.json > /dev/null
           python3 -m json.tool root/usr/share/rpcd/acl.d/luci-theme-aura.json > /dev/null
           sh -n install.sh
+          bash -n deploy.sh
           sh -n root/etc/uci-defaults/30_luci-theme-aura
 
-      - name: Resolve release tag & build release archive
-        id: pkg
+      - name: 确定性打包并生成 SHA256SUMS
         run: |
-          if [ "${{ github.event_name }}" = "push" ]; then
-            TAG="${GITHUB_REF_NAME}"
-          elif [ -n "${{ inputs.tag }}" ]; then
-            TAG="${{ inputs.tag }}"
-          else
-            TAG="v$(tr -d ' \r\n' < VERSION)"
-          fi
-          VER="${TAG#v}"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "version=${VER}" >> "$GITHUB_OUTPUT"
-
+          TAG="${{ steps.meta.outputs.tag }}"
+          VER="${{ steps.meta.outputs.version }}"
           mkdir -p dist stage/luci-theme-aura
-          cp -r ucode htdocs root LICENSE README.md Makefile install.sh stage/luci-theme-aura/
+          cp -r ucode htdocs root LICENSE README.md README.en.md CHANGELOG.md Makefile install.sh stage/luci-theme-aura/
           printf '%s\n' "${VER}" > stage/luci-theme-aura/VERSION
           printf '%s\n' "${VER}" > stage/luci-theme-aura/ucode/template/themes/aura/version
 
           TAR_NAME="luci-theme-aura-${TAG}.tar.gz"
-          tar -C stage -czf "dist/${TAR_NAME}" luci-theme-aura
+          tar -C stage --sort=name --mtime='UTC 2026-01-01' --owner=0 --group=0 --numeric-owner -cf - luci-theme-aura \
+            | gzip -9 -n > "dist/${TAR_NAME}"
           (cd dist && sha256sum "${TAR_NAME}" > SHA256SUMS)
           ls -lh dist/
           cat dist/SHA256SUMS
 
-      - name: Publish GitHub Release
+      - name: 从 CHANGELOG.md 提取发行说明
+        run: |
+          VER="${{ steps.meta.outputs.version }}"
+          python3 - "$VER" <<'PY' > dist/RELEASE_NOTES.md
+          import pathlib, re, sys
+          ver = sys.argv[1]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pat = re.compile(rf"^##\s+{re.escape(ver)}\b[^\n]*\n(.*?)(?=^##\s+|\Z)", re.M | re.S)
+          m = pat.search(text)
+          if m:
+              print(m.group(1).strip())
+          else:
+              print(f"Aura Glass Theme v{ver} for OpenWrt 25.12+ (ucode LuCI).")
+          PY
+          cat dist/RELEASE_NOTES.md
+
+      - name: 发布 GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.pkg.outputs.tag }}
-          name: Aura Glass Theme ${{ steps.pkg.outputs.tag }}
-          generate_release_notes: true
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Aura Glass Theme ${{ steps.meta.outputs.version }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          body_path: dist/RELEASE_NOTES.md
           files: |
             dist/luci-theme-aura-*.tar.gz
             dist/SHA256SUMS
