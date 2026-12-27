@@ -169,7 +169,8 @@ function http_get_json(url, cached_etag) {
 function download_file(url, dest) {
 	let rc;
 	if (access('/usr/bin/curl') || access('/bin/curl')) {
-		rc = system(['curl', '-fsSL', '--connect-timeout', '12', '--max-time', '60',
+		rc = system(['curl', '-fsSL', '--retry', '2', '--retry-delay', '1',
+			'--connect-timeout', '15', '--max-time', '60',
 			'-H', 'User-Agent: luci-theme-aura-updater',
 			'-o', dest, url]);
 	} else {
@@ -465,12 +466,7 @@ function do_update(force_flag) {
 
 	let install_sh = `
 		set -e
-		mkdir -p /usr/share/ucode/luci/template/themes/aura \
-		         /www/luci-static/aura \
-		         /www/luci-static/resources/view/system \
-		         /usr/share/luci/menu.d \
-		         /usr/share/rpcd/acl.d \
-		         /usr/libexec
+		mkdir -p /usr/share/ucode/luci/template/themes/aura /www/luci-static/aura /www/luci-static/resources/view/system /usr/share/luci/menu.d /usr/share/rpcd/acl.d /usr/libexec
 		cp -f "${src}"/ucode/template/themes/aura/* /usr/share/ucode/luci/template/themes/aura/
 		cp -f "${src}"/htdocs/luci-static/aura/* /www/luci-static/aura/
 		cp -f "${src}"/htdocs/luci-static/resources/menu-aura.js /www/luci-static/resources/
@@ -487,14 +483,8 @@ function do_update(force_flag) {
 			cp -f "${src}/root/usr/libexec/aura-updater" /usr/libexec/aura-updater
 			chmod 0755 /usr/libexec/aura-updater
 		fi
-		printf '%s\n' "${info.latest_version}" > "${VERSION_FILE}"
-		chmod 0644 /usr/share/ucode/luci/template/themes/aura/* \
-		           /www/luci-static/aura/cascade.css \
-		           /www/luci-static/aura/logo.svg \
-		           /www/luci-static/resources/menu-aura.js \
-		           /www/luci-static/resources/view/system/aura.js \
-		           /usr/share/luci/menu.d/luci-theme-aura.json \
-		           /usr/share/rpcd/acl.d/luci-theme-aura.json 2>/dev/null || true
+		echo "${info.latest_version}" > "${VERSION_FILE}"
+		chmod 0644 /usr/share/ucode/luci/template/themes/aura/* /www/luci-static/aura/cascade.css /www/luci-static/aura/logo.svg /www/luci-static/resources/menu-aura.js /www/luci-static/resources/view/system/aura.js /usr/share/luci/menu.d/luci-theme-aura.json /usr/share/rpcd/acl.d/luci-theme-aura.json 2>/dev/null || true
 		rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache
 		[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1 || true
 	`;

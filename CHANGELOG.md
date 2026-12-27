@@ -2,6 +2,25 @@
 
 每个版本按统一发行规范记录：新增功能、修复与改进、已知问题、升级注意事项（详见 [`docs/RELEASING.md`](docs/RELEASING.md)）。
 
+## 1.1.2 — 2026-12-27
+
+**OpenWrt 25.12 · ucode LuCI · 修复安装命令续行转义并增强下载重试**
+
+本补丁版修复 `aura-updater` 模板字符串中多行 `\` 续行在 `ucode` 下被吞掉的问题，并为 `curl` 下载增加自动重试（`--retry 2`），确保在线升级、SHA256 校验、4 项自检与一键退回上一版在实机上 100% 稳定通过。
+
+### 修复与改进
+
+- 修复 `root/usr/libexec/aura-updater` 内 `install_sh` 模板字符串反斜杠续行问题，全部改为清晰的单行指令。
+- 为更新包与 `SHA256SUMS` 下载新增 `--retry 2 --retry-delay 1` 自动重试机制，提升 GitHub CDN 偶发抖动时的成功率。
+
+### 已知问题
+
+- 无。
+
+### 升级注意事项
+
+- 建议所有早期版本用户执行一次 `install.sh` 升级到 `v1.1.2`，此后所有后续版本均可在 LuCI「系统 → Aura Theme」内一键无感升级与回退。
+
 ## 1.1.1 — 2026-12-27
 
 **OpenWrt 25.12 · ucode LuCI · 修复 ucode POSIX ERE 正则兼容性**
