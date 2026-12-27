@@ -83,20 +83,20 @@ function get_overlay_free_kb() {
 	if (!proc) return -1;
 	let out = trim(proc.read('all') ?? '');
 	proc.close();
-	return match(out, /^\d+$/) ? +out : -1;
+	return match(out, /^[0-9]+$/) ? +out : -1;
 }
 
 /* SemVer comparison aligned with TinyLane: alpha.N < beta.N < rc.N < stable */
 function parse_semver(ver) {
 	let clean = replace(trim(ver ?? '0.0.0'), /^v/, '');
-	let m = match(clean, /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/);
+	let m = match(clean, /^([0-9]+)\.([0-9]+)\.([0-9]+)(-([0-9A-Za-z.-]+))?/);
 	if (!m) return { major: 0, minor: 0, patch: 0, pre_rank: 4, pre_num: 0 };
 
-	let pre = m[4] ?? '';
+	let pre = m[5] ?? '';
 	let pre_rank = 4; /* stable */
 	let pre_num = 0;
 	if (pre != '') {
-		let pm = match(lc(pre), /^(alpha|beta|rc)\.?(\d+)?/);
+		let pm = match(lc(pre), /^(alpha|beta|rc)\.?([0-9]+)?/);
 		if (pm) {
 			pre_rank = (pm[1] == 'alpha') ? 1 : ((pm[1] == 'beta') ? 2 : 3);
 			pre_num = pm[2] ? +pm[2] : 0;
@@ -146,11 +146,11 @@ function http_get_json(url, cached_etag) {
 		let rc = proc ? proc.close() : 1;
 		if (rc != 0) return { ok: false, status: 0 };
 
-		let status = match(code_str, /^\d+$/) ? +code_str : 0;
+		let status = match(code_str, /^[0-9]+$/) ? +code_str : 0;
 		let etag = '';
 		let hdrs = readfile(hdr_file) ?? '';
-		for (let line in split(hdrs, /\r?\n/)) {
-			let em = match(line, /^[Ee][Tt][Aa][Gg]:\s*(.+)$/);
+		for (let line in split(hdrs, '\n')) {
+			let em = match(trim(line), /^[Ee][Tt][Aa][Gg]:[ \t]*(.+)$/);
 			if (em) etag = trim(em[1]);
 		}
 		let body = readfile(body_file) ?? '';
@@ -183,7 +183,7 @@ function sha256_file(path) {
 	if (!proc) return null;
 	let out = trim(proc.read('all') ?? '');
 	proc.close();
-	let m = match(out, /^([0-9a-fA-F]{64})\s+/);
+	let m = match(out, /^([0-9a-fA-F]{64})[ \t]+/);
 	return m ? lc(m[1]) : null;
 }
 
@@ -425,8 +425,8 @@ function do_update(force_flag) {
 		if (access(sum_path)) {
 			let sums = readfile(sum_path) ?? '';
 			let expected = null;
-			for (let line in split(sums, /\r?\n/)) {
-				let m = match(trim(line), /^([0-9a-fA-F]{64})\s+\*?(.+)$/);
+			for (let line in split(sums, '\n')) {
+				let m = match(trim(line), /^([0-9a-fA-F]{64})[ \t]+\*?(.+)$/);
 				if (m && trim(m[2]) == info.tarball_name) {
 					expected = lc(m[1]);
 					break;

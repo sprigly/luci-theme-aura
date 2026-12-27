@@ -2,6 +2,24 @@
 
 每个版本按统一发行规范记录：新增功能、修复与改进、已知问题、升级注意事项（详见 [`docs/RELEASING.md`](docs/RELEASING.md)）。
 
+## 1.1.1 — 2026-12-27
+
+**OpenWrt 25.12 · ucode LuCI · 修复 ucode POSIX ERE 正则兼容性**
+
+本补丁版修复 `aura-updater` 在 OpenWrt 25.12 原生 `ucode` 引擎（POSIX Extended Regular Expressions）下执行版本号解析、HTTP `ETag` 解析与 `SHA256SUMS` 校验时的正则表达式兼容性问题，并在小米 AX3000T 实机完成端到端升级、4 项自检与退回上一版全链路验证。
+
+### 修复与改进
+
+- 将 `root/usr/libexec/aura-updater` 内所有正则表达式由 PCRE 语法（`(?:...)`、`\d`、`\s`）统一改写为纯 POSIX ERE 语法，确保在 OpenWrt 25.12 `ucode` 运行时零报错。
+
+### 已知问题
+
+- 无。
+
+### 升级注意事项
+
+- 建议所有 `v1.0.x` / `v1.1.0` 用户使用 `install.sh` 或 LuCI 后台升级至 `v1.1.1`；升级后完整支持 `ETag` 缓存、SHA256 校验、4 项模板/HTTP 自检与一键退回上一版。
+
 ## 1.1.0 — 2026-12-27
 
 **OpenWrt 25.12 · ucode LuCI · 亮暗双色毛玻璃 · 自检回滚在线更新**
