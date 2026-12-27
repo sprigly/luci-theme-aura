@@ -77,9 +77,6 @@
 		<div class="aura-login-scrim"></div>
 		{% else %}
 		<div class="aura-login-mesh"></div>
-		<div class="aura-login-orb orb-a"></div>
-		<div class="aura-login-orb orb-b"></div>
-		<div class="aura-login-orb orb-c"></div>
 		{% endif %}
 	</div>
 

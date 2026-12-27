@@ -27,6 +27,7 @@ return baseclass.extend({
 	__init__: function() {
 		this.bindThemeToggle();
 		this.bindMobileDrawer();
+		this.bindNavDelegation();
 		this.patchDynamicListFocus();
 		ui.menu.load().then(L.bind(this.render, this));
 	},
@@ -72,29 +73,83 @@ return baseclass.extend({
 		});
 	},
 
+	setDrawerOpen: function(open) {
+		var btn = document.getElementById('aura-menu-btn');
+		var sidebar = document.getElementById('aura-sidebar');
+		var mask = document.getElementById('aura-drawer-mask');
+		if (!sidebar || !mask) return;
+		sidebar.classList.toggle('open', open);
+		mask.classList.toggle('open', open);
+		document.body.classList.toggle('aura-drawer-open', open);
+		if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+	},
+
 	bindMobileDrawer: function() {
+		var self = this;
 		var btn = document.getElementById('aura-menu-btn');
 		var sidebar = document.getElementById('aura-sidebar');
 		var mask = document.getElementById('aura-drawer-mask');
 		if (!btn || !sidebar || !mask) return;
 
-		var setOpen = function(open) {
-			sidebar.classList.toggle('open', open);
-			mask.classList.toggle('open', open);
-			document.body.classList.toggle('aura-drawer-open', open);
-			btn.setAttribute('aria-expanded', open ? 'true' : 'false');
-		};
-
 		btn.addEventListener('click', function() {
-			setOpen(!sidebar.classList.contains('open'));
+			self.setDrawerOpen(!sidebar.classList.contains('open'));
 		});
 		mask.addEventListener('click', function() {
-			setOpen(false);
+			self.setDrawerOpen(false);
 		});
 		document.addEventListener('keydown', function(ev) {
 			if (ev.key === 'Escape' && sidebar.classList.contains('open')) {
-				setOpen(false);
+				self.setDrawerOpen(false);
 				btn.focus();
+			}
+		});
+	},
+
+	/* Single delegated click listener works seamlessly for both pre-hydrated and freshly rendered menus */
+	bindNavDelegation: function() {
+		var self = this;
+		var nav = document.getElementById('aura-nav');
+		if (!nav || nav._auraBound) return;
+		nav._auraBound = true;
+
+		nav.addEventListener('click', function(ev) {
+			var trigger = ev.target.closest('.aura-nav-trigger');
+			if (trigger) {
+				var li = trigger.parentNode;
+				var root = li && li.parentNode;
+				if (!li || !root) return;
+				var willOpen = !li.classList.contains('open');
+				var openGroups = root.querySelectorAll('.aura-nav-group.open');
+				for (var i = 0; i < openGroups.length; i++) {
+					if (openGroups[i] !== li) {
+						openGroups[i].classList.remove('open');
+						var ob = openGroups[i].querySelector('.aura-nav-trigger');
+						if (ob) ob.setAttribute('aria-expanded', 'false');
+					}
+				}
+				li.classList.toggle('open', willOpen);
+				trigger.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+				return;
+			}
+
+			var link = ev.target.closest('a.aura-nav-item, a.aura-nav-direct');
+			if (link && !ev.metaKey && !ev.ctrlKey && !ev.shiftKey && !ev.altKey && ev.button === 0) {
+				/* Instant visual feedback before browser fetches the next LuCI page */
+				var prev = nav.querySelectorAll('a.active');
+				for (var j = 0; j < prev.length; j++) {
+					prev[j].classList.remove('active');
+					var d = prev[j].querySelector('.aura-active-dot');
+					if (d) d.remove();
+				}
+				link.classList.add('active');
+				if (link.classList.contains('aura-nav-item')) {
+					var dot = document.createElement('span');
+					dot.className = 'aura-active-dot';
+					link.appendChild(dot);
+				}
+				var bar = document.getElementById('aura-nav-progress');
+				if (bar) bar.classList.add('loading');
+				self.setDrawerOpen(false);
 			}
 		});
 	},
@@ -180,16 +235,17 @@ return baseclass.extend({
 
 		var groups = ui.menu.getChildren(tree);
 		var dp = L.env.dispatchpath || [];
+		var sigParts = [];
 		var list = E('ul', { 'class': 'aura-nav-root' });
 
 		groups.forEach(L.bind(function(group) {
-			/* Skip standalone logout inside sidebar since topbar already provides a clean logout button */
 			if (group.name === 'logout')
 				return;
 
 			var groupUrl = baseUrl + '/' + group.name;
 			var subItems = ui.menu.getChildren(group);
 			var groupActive = (dp[1] === group.name);
+			sigParts.push(group.name + ':' + _(group.title));
 
 			if (subItems.length === 0) {
 				var directLink = E('a', {
@@ -206,6 +262,7 @@ return baseclass.extend({
 			var subUl = E('ul', { 'class': 'aura-nav-sub' });
 			subItems.forEach(function(item) {
 				var itemActive = groupActive && (dp[2] === item.name);
+				sigParts.push('>' + item.name + ':' + _(item.title));
 				subUl.appendChild(E('li', {}, [
 					E('a', {
 						'class': 'aura-nav-item' + (itemActive ? ' active' : ''),
@@ -231,31 +288,36 @@ return baseclass.extend({
 				chevronWrap
 			]);
 
+			var subWrap = E('div', { 'class': 'aura-nav-sub-wrap' }, [subUl]);
 			var li = E('li', { 'class': 'aura-nav-group' + (groupActive ? ' open' : '') }, [
 				groupBtn,
-				subUl
+				subWrap
 			]);
-
-			groupBtn.addEventListener('click', function() {
-				var willOpen = !li.classList.contains('open');
-				/* Keep UX clean: collapse other groups when expanding on mobile, allow multi-open or accordion smoothly */
-				list.querySelectorAll('.aura-nav-group.open').forEach(function(other) {
-					if (other !== li) {
-						other.classList.remove('open');
-						var otherBtn = other.querySelector('.aura-nav-trigger');
-						if (otherBtn) otherBtn.setAttribute('aria-expanded', 'false');
-					}
-				});
-				li.classList.toggle('open', willOpen);
-				groupBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
-			});
 
 			list.appendChild(li);
 		}, this));
 
+		var lang = document.documentElement.lang || '';
+		var sig = sigParts.join('|');
+		var sigKey = 'aura-nav-sig-v1:' + lang;
+		var htmlKey = 'aura-nav-html-v1:' + lang;
+
+		/* Skip DOM wipe & reflow if pre-hydrated sidebar already matches the exact menu structure */
+		try {
+			if (nav.getAttribute('data-hydrated') === '1' && sessionStorage.getItem(sigKey) === sig) {
+				nav.removeAttribute('data-hydrated');
+				return;
+			}
+		} catch (e) {}
+
 		nav.innerHTML = '';
 		nav.appendChild(list);
-		nav.style.display = '';
+		nav.removeAttribute('data-hydrated');
+
+		try {
+			sessionStorage.setItem(sigKey, sig);
+			sessionStorage.setItem(htmlKey, nav.innerHTML);
+		} catch (e) {}
 	},
 
 	renderTabMenu: function(tree, url, level) {

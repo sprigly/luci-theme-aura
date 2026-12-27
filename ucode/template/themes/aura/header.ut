@@ -7,7 +7,7 @@
 	import { access, readfile } from 'fs';
 	import { getuid, getspnam } from 'luci.core';
 
-	const aura_version = trim(readfile('/usr/share/ucode/luci/template/themes/aura/version') ?? '1.0.0') || '1.0.0';
+	const aura_version = trim(readfile('/usr/share/ucode/luci/template/themes/aura/version') ?? '1.2.0') || '1.2.0';
 	const boardinfo = ubus.call('system', 'board') ?? {};
 	const hostname = striptags(boardinfo.hostname ?? 'OpenWrt');
 	const model = striptags(boardinfo.model ?? 'OpenWrt Router');
@@ -75,15 +75,11 @@
 	<script src="{{ resource }}/cbi.js"></script>
 </head>
 
-<body class="lang_{{ dispatcher.lang }} aura-body {{ blank_page ? 'aura-blank' : '' }} {{ entityencode(striptags(node?.title ?? ''), true) }}" data-page="{{ entityencode(join('-', ctx.request_path), true) }}">
+<body class="lang_{{ dispatcher.lang }} aura-body {{ bg_url ? 'aura-has-bg' : '' }} {{ blank_page ? 'aura-blank' : '' }} {{ entityencode(striptags(node?.title ?? ''), true) }}" data-page="{{ entityencode(join('-', ctx.request_path), true) }}">
+	<div class="aura-nav-progress" id="aura-nav-progress" aria-hidden="true"></div>
 	<div class="aura-backdrop" aria-hidden="true">
 		{% if (bg_url): %}
 		<img class="aura-bg-image" src="{{ bg_url }}" alt="">
-		{% else %}
-		<div class="aura-orb aura-orb-1"></div>
-		<div class="aura-orb aura-orb-2"></div>
-		<div class="aura-orb aura-orb-3"></div>
-		<div class="aura-orb aura-orb-4"></div>
 		{% endif %}
 	</div>
 
@@ -102,7 +98,54 @@
 				</span>
 			</a>
 
-			<nav class="aura-nav" id="aura-nav" style="display:none"></nav>
+			<nav class="aura-nav" id="aura-nav"></nav>
+			<script>
+			(function() {
+				var nav = document.getElementById('aura-nav');
+				if (!nav) return;
+				try {
+					var lang = document.documentElement.lang || '';
+					var raw = sessionStorage.getItem('aura-nav-html-v1:' + lang);
+					if (!raw) return;
+					nav.innerHTML = raw;
+					nav.setAttribute('data-hydrated', '1');
+					var path = location.pathname.replace(/\/+$/, '');
+					var links = nav.querySelectorAll('a.aura-nav-item, a.aura-nav-direct');
+					var matched = null;
+					for (var i = 0; i < links.length; i++) {
+						var a = links[i];
+						a.classList.remove('active');
+						var dot = a.querySelector('.aura-active-dot');
+						if (dot) dot.remove();
+						var href = (a.getAttribute('href') || '').replace(/\/+$/, '');
+						if (href && (path === href || path.indexOf(href + '/') === 0)) {
+							if (!matched || href.length > (matched.getAttribute('href') || '').length)
+								matched = a;
+						}
+					}
+					var groups = nav.querySelectorAll('.aura-nav-group');
+					if (matched) {
+						for (var g = 0; g < groups.length; g++) {
+							groups[g].classList.remove('open');
+							var trig = groups[g].querySelector('.aura-nav-trigger');
+							if (trig) { trig.classList.remove('active'); trig.setAttribute('aria-expanded', 'false'); }
+						}
+						matched.classList.add('active');
+						if (matched.classList.contains('aura-nav-item')) {
+							var d = document.createElement('span');
+							d.className = 'aura-active-dot';
+							matched.appendChild(d);
+						}
+						var grp = matched.closest('.aura-nav-group');
+						if (grp) {
+							grp.classList.add('open');
+							var t = grp.querySelector('.aura-nav-trigger');
+							if (t) { t.classList.add('active'); t.setAttribute('aria-expanded', 'true'); }
+						}
+					}
+				} catch (e) {}
+			})();
+			</script>
 
 			<div class="aura-sidebar-foot">
 				<div class="aura-device-pill">

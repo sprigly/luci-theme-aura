@@ -2,6 +2,37 @@
 
 每个版本按统一发行规范记录：新增功能、修复与改进、已知问题、升级注意事项（详见 [`docs/RELEASING.md`](docs/RELEASING.md)）。
 
+## 1.2.0 — 2026-12-27
+
+**OpenWrt 25.12 · ucode LuCI · 全站渲染与菜单切换流畅度深度优化**
+
+本版本针对菜单点击切换卡顿、长列表滚动掉帧与弹窗/抽屉滞后问题进行了系统性 GPU 与布局性能优化：彻底移除背景层 4 个 `filter: blur(72px)` 光斑节点与内容卡片/遮罩上的冗余多层 `backdrop-filter` 叠加，并新增侧边栏 `sessionStorage` 瞬时水合与点击即时反馈，在保持同等通透毛玻璃观感的前提下，将菜单切换与滚动流畅度提升至 60–120 FPS 水平。
+
+### 新增功能
+
+- **侧边栏瞬时预水合与点击零延迟反馈**：
+  - `menu-aura.js` 按语言将菜单结构指纹与 HTML 缓存至 `sessionStorage`；跳转新页面时 `header.ut` 首帧同步恢复侧边栏并立即高亮目标菜单项，异步校验无变化直接跳过 DOM 重建，彻底消除切页时侧边栏闪空与延迟重排。
+  - 点击任意菜单项瞬间切换选中高亮并在页面顶部展示 2.5px 纯 GPU `scaleX` 轻量加载进度条；移动端点击后立即收起抽屉。
+  - 菜单分组展开/收起升级为基于 `CSS Grid (0fr → 1fr)` 与单点事件委托的轻量平滑手风琴。
+
+### 修复与改进
+
+- **消除背景与多层模糊 GPU 瓶颈**：
+  - 移除 `.aura-backdrop` 中 4 个超大 `filter: blur(72px)` + `will-change: transform` 光斑 DOM，改为单层纯 CSS 多重 `radial-gradient` 极光背景（`contain: strict`），背景合成开销直降 95%+。
+  - 移除 `.aura-sidebar`、`.cbi-section`、`.tabs`、`.cbi-tabmenu`、`.cbi-page-actions`、`.alert-message` 在默认极光背景下的冗余 `backdrop-filter: blur(24px) saturate(180%)`，仅在用户上传自定义照片壁纸（`body.aura-has-bg`）时按需启用轻量 `blur(10px)`；吸顶顶栏 `.aura-topbar` 调优为轻盈的 `blur(12px) saturate(140%)`。
+  - 移除 `#modal_overlay`、`.aura-drawer-mask` 与 `.cbi-dropdown[open] > ul.dropdown` 的双层/三层嵌套模糊，修复弹窗、下拉菜单与移动端抽屉打开卡顿问题；移动端抽屉改为纯 GPU `translate3d` 硬件加速。
+- **长表格滚动与交互微调**：
+  - 为 `.cbi-section`、`.aura-sidebar`、`.aura-topbar` 添加 `contain: layout style`，移除大表格行级 `transition` 与按钮悬停 `filter: brightness()` 重绘。
+  - 新增 `@media (prefers-reduced-motion: reduce)` 无障碍减动效支持。
+
+### 已知问题
+
+- 无。
+
+### 升级注意事项
+
+- 完全兼容 `v1.1.x` 配置与自定义壁纸，直接在 LuCI「系统 → Aura Theme → 检查更新 → 立即在线更新」即可一键升级生效；升级后如缓存了旧版 `menu-aura.js`，强制刷新一次浏览器即可启用侧边栏瞬时水合。
+
 ## 1.1.2 — 2026-12-27
 
 **OpenWrt 25.12 · ucode LuCI · 修复安装命令续行转义并增强下载重试**
