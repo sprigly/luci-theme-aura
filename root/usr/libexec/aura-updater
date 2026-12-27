@@ -266,7 +266,7 @@ function do_update(force_flag) {
 	/* Locate extracted root (either flat or single top-level directory) */
 	let src = `${work}/extract`;
 	if (!access(`${src}/ucode/template/themes/aura/header.ut`)) {
-		let proc = popen(`find '${src}' -maxdepth 2 -name header.ut 2>/dev/null | head -n 1`, 'r');
+		let proc = popen(`find '${src}' -maxdepth 7 -name header.ut 2>/dev/null | head -n 1`, 'r');
 		let found = proc ? trim(proc.read('all') ?? '') : '';
 		if (proc) proc.close();
 		if (found)

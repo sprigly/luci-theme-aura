@@ -103,7 +103,7 @@ tar -C "$WORK/extract" -xzf "$WORK/pkg.tar.gz"
 
 SRC="$WORK/extract"
 if [ ! -f "$SRC/ucode/template/themes/aura/header.ut" ]; then
-	FOUND="$(find "$SRC" -maxdepth 2 -name header.ut 2>/dev/null | head -n 1)"
+	FOUND="$(find "$SRC" -maxdepth 7 -name header.ut 2>/dev/null | head -n 1)"
 	SRC="${FOUND%/ucode/template/themes/aura/header.ut}"
 fi
 
