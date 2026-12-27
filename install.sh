@@ -37,17 +37,29 @@ download() {
 	dest="$2"
 	if [ -n "$PROXY" ]; then
 		p_url="${PROXY%/}/$url"
+		rm -f "$dest"
 		if command -v curl >/dev/null 2>&1; then
-			curl -fsSL --connect-timeout 12 --max-time 60 -o "$dest" "$p_url" && return 0
+			curl -4 -fsSL --connect-timeout 8 --max-time 30 -o "$dest" "$p_url" && [ -s "$dest" ] && return 0
 		else
-			uclient-fetch -q --timeout=45 -O "$dest" "$p_url" && return 0
+			uclient-fetch -q --timeout=30 -O "$dest" "$p_url" && [ -s "$dest" ] && return 0
 		fi
 	fi
-	if command -v curl >/dev/null 2>&1; then
-		curl -fsSL --connect-timeout 12 --max-time 60 -o "$dest" "$url"
-	else
-		uclient-fetch -q --timeout=45 -O "$dest" "$url"
-	fi
+	for prefix in "" "https://gh-proxy.org/" "https://gh-proxy.com/" "https://ghproxy.net/"; do
+		if [ -n "$prefix" ]; then
+			try_url="${prefix%/}/$url"
+			to=25
+		else
+			try_url="$url"
+			to=12
+		fi
+		rm -f "$dest"
+		if command -v curl >/dev/null 2>&1; then
+			curl -4 -fsSL --connect-timeout 7 --max-time "$to" -o "$dest" "$try_url" && [ -s "$dest" ] && return 0
+		else
+			uclient-fetch -q --timeout="$to" -O "$dest" "$try_url" && [ -s "$dest" ] && return 0
+		fi
+	done
+	return 1
 }
 
 if [ ! -d /usr/share/ucode/luci/template/themes ]; then

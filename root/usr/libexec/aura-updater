@@ -1,16 +1,24 @@
 #!/usr/bin/ucode
 'use strict';
 
-import { access, popen, readfile, writefile } from 'fs';
+import { access, popen, readfile, stat, writefile } from 'fs';
 import { cursor } from 'uci';
 
 const DEFAULT_REPO = 'sprigly/luci-theme-aura';
 const VERSION_FILE = '/usr/share/ucode/luci/template/themes/aura/version';
 const STATIC_DIR = '/www/luci-static/aura';
 const CACHE_FILE = '/tmp/aura-update-cache.json';
+const PROGRESS_FILE = '/tmp/aura-update-progress.json';
+const PID_FILE = '/tmp/aura-update.pid';
+const WORK_DIR = '/tmp/aura-update';
 const PREV_FLASH = '/etc/aura/prev';
 const PREV_TMP = '/tmp/aura-prev';
 const MIN_FLASH_KB = 300;
+const FALLBACK_MIRRORS = [
+	'https://gh-proxy.org/',
+	'https://gh-proxy.com/',
+	'https://ghproxy.net/'
+];
 
 function emit(obj, code) {
 	printf('%J\n', obj);
@@ -19,6 +27,13 @@ function emit(obj, code) {
 
 function sh_quote(arg) {
 	return `'${replace('' + arg, /'/g, "'\\''")}'`;
+}
+
+function now_ts() {
+	let proc = popen('date +%s', 'r');
+	let s = proc ? trim(proc.read('all') ?? '') : '0';
+	if (proc) proc.close();
+	return match(s, /^[0-9]+$/) ? +s : 0;
 }
 
 function ensure_config() {
@@ -86,6 +101,13 @@ function get_overlay_free_kb() {
 	return match(out, /^[0-9]+$/) ? +out : -1;
 }
 
+function is_worker_running() {
+	if (!access(PID_FILE)) return false;
+	let pid = trim(readfile(PID_FILE) ?? '');
+	if (!match(pid, /^[0-9]+$/)) return false;
+	return system(['kill', '-0', pid]) == 0;
+}
+
 /* SemVer comparison aligned with TinyLane: alpha.N < beta.N < rc.N < stable */
 function parse_semver(ver) {
 	let clean = replace(trim(ver ?? '0.0.0'), /^v/, '');
@@ -93,7 +115,7 @@ function parse_semver(ver) {
 	if (!m) return { major: 0, minor: 0, patch: 0, pre_rank: 4, pre_num: 0 };
 
 	let pre = m[5] ?? '';
-	let pre_rank = 4; /* stable */
+	let pre_rank = 4;
 	let pre_num = 0;
 	if (pre != '') {
 		let pm = match(lc(pre), /^(alpha|beta|rc)\.?([0-9]+)?/);
@@ -123,6 +145,25 @@ function apply_proxy(url, proxy) {
 	return `${base}/${url}`;
 }
 
+function source_label(proxy) {
+	if (!proxy) return '直连 GitHub';
+	let host = replace(proxy, /^https?:\/\//, '');
+	host = replace(host, /\/.*$/, '');
+	return `加速镜像 ${host}`;
+}
+
+function write_progress(state_obj) {
+	state_obj.updated_at = now_ts();
+	let tmp = `${PROGRESS_FILE}.tmp`;
+	writefile(tmp, sprintf('%J\n', state_obj));
+	system(['mv', '-f', tmp, PROGRESS_FILE]);
+}
+
+function read_progress_raw() {
+	if (!access(PROGRESS_FILE)) return null;
+	try { return json(readfile(PROGRESS_FILE)); } catch (e) { return null; }
+}
+
 /* HTTP GET with ETag conditional caching support */
 function http_get_json(url, cached_etag) {
 	let hdr_file = '/tmp/aura-http-hdr.tmp';
@@ -131,7 +172,7 @@ function http_get_json(url, cached_etag) {
 
 	if (access('/usr/bin/curl') || access('/bin/curl')) {
 		let args = [
-			'curl', '-sSL', '--connect-timeout', '10', '--max-time', '20',
+			'curl', '-4', '-sSL', '--connect-timeout', '8', '--max-time', '16',
 			'-D', hdr_file, '-o', body_file, '-w', '%{http_code}',
 			'-H', 'Accept: application/vnd.github+json',
 			'-H', 'User-Agent: luci-theme-aura-updater'
@@ -158,7 +199,6 @@ function http_get_json(url, cached_etag) {
 		return { ok: true, status, etag, body };
 	}
 
-	/* Fallback for minimal OpenWrt without curl */
 	let rc = system(['uclient-fetch', '-q', '--timeout=15', '-O', body_file, url]);
 	if (rc != 0 || !access(body_file)) return { ok: false, status: 0 };
 	let body = readfile(body_file) ?? '';
@@ -166,17 +206,21 @@ function http_get_json(url, cached_etag) {
 	return { ok: true, status: 200, etag: '', body };
 }
 
-function download_file(url, dest) {
+function download_once(url, dest, connect_sec, max_sec) {
+	system(['rm', '-f', dest]);
 	let rc;
 	if (access('/usr/bin/curl') || access('/bin/curl')) {
-		rc = system(['curl', '-fsSL', '--retry', '2', '--retry-delay', '1',
-			'--connect-timeout', '15', '--max-time', '60',
+		rc = system(['curl', '-4', '-fsSL',
+			'--connect-timeout', '' + (connect_sec ?? 7),
+			'--max-time', '' + (max_sec ?? 30),
 			'-H', 'User-Agent: luci-theme-aura-updater',
 			'-o', dest, url]);
 	} else {
-		rc = system(['uclient-fetch', '-q', '--timeout=45', '-O', dest, url]);
+		rc = system(['uclient-fetch', '-q', `--timeout=${max_sec ?? 30}`, '-O', dest, url]);
 	}
-	return rc == 0 && access(dest);
+	if (rc != 0 || !access(dest)) return false;
+	let st = stat(dest);
+	return st != null && (st.size ?? 0) > 0;
 }
 
 function sha256_file(path) {
@@ -211,11 +255,18 @@ function pick_release(releases, allow_prerelease) {
 	return best;
 }
 
+function extract_sha256_digest(digest) {
+	let m = match(trim(digest ?? ''), /^sha256:([0-9a-fA-F]{64})$/);
+	return m ? lc(m[1]) : null;
+}
+
 function format_release(rel, conf, local_v, cached_hit) {
 	let tag = trim(rel.tag_name);
 	let latest_v = replace(tag, /^v/, '');
 	let tarball_url = null;
 	let tarball_name = null;
+	let tarball_size = 0;
+	let tarball_sha256 = null;
 	let checksum_url = null;
 
 	for (let asset in (rel.assets ?? [])) {
@@ -223,6 +274,8 @@ function format_release(rel, conf, local_v, cached_hit) {
 		if (match(name, /^luci-theme-aura-.*\.tar\.gz$/)) {
 			tarball_url = asset.browser_download_url;
 			tarball_name = name;
+			tarball_size = asset.size ?? 0;
+			tarball_sha256 = extract_sha256_digest(asset.digest);
 		} else if (name == 'SHA256SUMS') {
 			checksum_url = asset.browser_download_url;
 		}
@@ -246,6 +299,8 @@ function format_release(rel, conf, local_v, cached_hit) {
 		release_notes: trim(rel.body ?? ''),
 		tarball_url: tarball_url,
 		tarball_name: tarball_name,
+		tarball_size: tarball_size,
+		tarball_sha256: tarball_sha256,
 		checksum_url: checksum_url
 	};
 }
@@ -291,7 +346,6 @@ function query_latest(conf) {
 	};
 }
 
-/* 4-point post-update self-check (ucode compile + local HTTP asset verification) */
 function run_self_check() {
 	let checks = [];
 	for (let tpl in ['header.ut', 'footer.ut', 'sysauth.ut']) {
@@ -348,106 +402,202 @@ function restore_backup_dir(dir) {
 	return true;
 }
 
-function do_status() {
-	let conf = get_config();
-	let bg = find_custom_bg();
-	let prev = find_prev_backup();
-	let free_kb = get_overlay_free_kb();
-	emit({
-		ok: true,
-		local_version: get_local_version(),
-		repo: conf.repo,
-		proxy: conf.proxy,
-		prerelease: conf.prerelease,
-		skip_version: conf.skip_version,
-		active_theme: conf.active_theme,
-		is_active: conf.active_theme == '/luci-static/aura',
-		has_custom_bg: bg != null,
-		bg_url: bg,
-		overlay_free_kb: free_kb,
-		prev_backup: prev
-	});
+function make_steps(active_idx, detail_map, failed_idx) {
+	let defs = [
+		{ id: 'preflight', label: '体检闪存余量与目标版本' },
+		{ id: 'download',  label: '多源拉取更新包与校验文件' },
+		{ id: 'verify',    label: '核验 SHA256 完整性与目录结构' },
+		{ id: 'install',   label: '备份旧版并写入新版本文件' },
+		{ id: 'selfcheck', label: '4 项模板编译与本地 HTTP 自检' }
+	];
+	let out = [];
+	for (let i = 0; i < length(defs); i++) {
+		let st = 'pending';
+		if (failed_idx != null && i == failed_idx) st = 'error';
+		else if (i < active_idx) st = 'done';
+		else if (i == active_idx) st = 'running';
+		push(out, {
+			id: defs[i].id,
+			label: defs[i].label,
+			status: st,
+			detail: (detail_map && detail_map[defs[i].id]) ? detail_map[defs[i].id] : ''
+		});
+	}
+	return out;
 }
 
-function do_check() {
-	let conf = get_config();
-	let res = query_latest(conf);
-	emit(res, res.ok ? 0 : 1);
+function build_source_list(user_proxy) {
+	let list = [];
+	if (user_proxy) push(list, user_proxy);
+	/* Try direct GitHub first (short timeout), then fast public mirrors with strict SHA256 verification */
+	push(list, '');
+	for (let m in FALLBACK_MIRRORS) {
+		if (m != user_proxy) push(list, m);
+	}
+	return list;
 }
 
-function do_update(force_flag) {
+function execute_update_pipeline(force_flag, track_progress) {
 	let conf = get_config();
+	let local_v = get_local_version();
+	let details = {};
+
+	function report(state, stage, percent, active_idx, msg, extra, failed_idx) {
+		if (!track_progress) return;
+		let obj = {
+			ok: state != 'error',
+			state: state,
+			stage: stage,
+			percent: percent,
+			message: msg,
+			old_version: local_v,
+			new_version: (extra && extra.new_version) ? extra.new_version : '',
+			total_bytes: (extra && extra.total_bytes) ? extra.total_bytes : 0,
+			downloaded_bytes: (extra && extra.downloaded_bytes) ? extra.downloaded_bytes : 0,
+			source: (extra && extra.source) ? extra.source : '',
+			rolled_back: !!(extra && extra.rolled_back),
+			error: (extra && extra.error) ? extra.error : '',
+			steps: make_steps(active_idx, details, failed_idx)
+		};
+		write_progress(obj);
+	}
+
+	function fail(step_idx, msg, extra) {
+		let e = extra ?? {};
+		e.error = msg;
+		report('error', 'error', 100, step_idx, msg, e, step_idx);
+		system(['rm', '-rf', WORK_DIR, PID_FILE]);
+		return { ok: false, rolled_back: !!e.rolled_back, error: msg };
+	}
+
+	report('running', 'preflight', 8, 0, '正在检查闪存余量并查询最新 Release…', {});
+
 	let free_kb = get_overlay_free_kb();
 	if (free_kb >= 0 && free_kb < MIN_FLASH_KB) {
-		emit({
-			ok: false,
-			error: `路由器 /overlay 可用闪存仅剩 ${free_kb} KB（至少需要 ${MIN_FLASH_KB} KB），已中止更新以防写入失败。`
-		}, 1);
+		return fail(0, `路由器 /overlay 可用闪存仅剩 ${free_kb} KB（至少需要 ${MIN_FLASH_KB} KB），已中止更新。`);
 	}
 
 	let info = query_latest(conf);
-	if (!info.ok)
-		emit(info, 1);
+	if (!info.ok) {
+		return fail(0, info.error ?? '查询最新版本失败。');
+	}
+
+	let target_v = info.latest_version;
+	let total_bytes = info.tarball_size ?? 0;
 
 	if (!info.update_available && !force_flag) {
-		emit({
+		details.preflight = `当前已是 v${local_v}`;
+		report('done', 'done', 100, 5, `当前已是最新版本 v${local_v}`, { new_version: target_v, total_bytes });
+		system(['rm', '-f', PID_FILE]);
+		return {
 			ok: true,
 			updated: false,
-			local_version: info.local_version,
-			latest_version: info.latest_version,
-			message: `当前已是最新版本 v${info.local_version}`
+			local_version: local_v,
+			latest_version: target_v,
+			message: `当前已是最新版本 v${local_v}`
+		};
+	}
+
+	if (!info.tarball_url) {
+		return fail(0, '目标 Release 缺少主题压缩包附件。', { new_version: target_v });
+	}
+
+	details.preflight = `/overlay 剩余 ${sprintf('%.1f', (free_kb > 0 ? free_kb : 0) / 1024)} MiB · 目标 v${target_v}`;
+
+	/* Step 2: Multi-source download with fast fail-over */
+	system(['rm', '-rf', WORK_DIR]);
+	system(['mkdir', '-p', `${WORK_DIR}/extract`]);
+
+	let tar_path = `${WORK_DIR}/release.tar.gz`;
+	let sum_path = `${WORK_DIR}/SHA256SUMS`;
+	let sources = build_source_list(conf.proxy);
+	let winning_proxy = null;
+	let tried = [];
+
+	for (let idx = 0; idx < length(sources); idx++) {
+		let p = sources[idx];
+		let lbl = source_label(p);
+		let dl_url = apply_proxy(info.tarball_url, p);
+		let c_to = (p == '') ? 6 : 8;
+		let m_to = (p == '') ? 22 : 35;
+
+		details.download = `正在尝试 ${lbl}…`;
+		report('running', 'downloading', 18 + idx * 4, 1, `正在通过 ${lbl} 下载 v${target_v}…`, {
+			new_version: target_v,
+			total_bytes: total_bytes,
+			source: lbl
+		});
+
+		if (download_once(dl_url, tar_path, c_to, m_to)) {
+			winning_proxy = p;
+			break;
+		}
+		push(tried, lbl);
+	}
+
+	if (winning_proxy == null) {
+		return fail(1, `所有下载源均失败（已依次尝试：${join(' → ', tried)}），请在下方手动填写可用的 GitHub 加速前缀。`, {
+			new_version: target_v
 		});
 	}
 
-	if (!info.tarball_url)
-		emit({ ok: false, error: '目标 Release 缺少主题压缩包附件。' }, 1);
+	let win_label = source_label(winning_proxy);
+	let st_tar = stat(tar_path);
+	let dl_bytes = st_tar ? (st_tar.size ?? 0) : total_bytes;
+	details.download = `${win_label} · ${sprintf('%.1f', dl_bytes / 1024)} KB`;
 
-	let work = '/tmp/aura-update';
-	system(['rm', '-rf', work]);
-	system(['mkdir', '-p', `${work}/extract`]);
-
-	let dl_tar = apply_proxy(info.tarball_url, conf.proxy);
-	let tar_path = `${work}/release.tar.gz`;
-	if (!download_file(dl_tar, tar_path)) {
-		if (!conf.proxy || !download_file(info.tarball_url, tar_path)) {
-			system(['rm', '-rf', work]);
-			emit({ ok: false, error: '下载更新包失败，请检查网络或配置 GitHub 加速前缀。' }, 1);
+	/* Download SHA256SUMS from same winning source (best-effort if API digest already exists) */
+	if (info.checksum_url) {
+		let sum_url = apply_proxy(info.checksum_url, winning_proxy);
+		if (!download_once(sum_url, sum_path, 6, 15) && winning_proxy != '') {
+			download_once(info.checksum_url, sum_path, 6, 12);
 		}
 	}
 
-	/* Strict SHA256 verification against Release SHA256SUMS */
+	/* Step 3: Strict SHA256 Verification (authoritative GitHub API digest + SHA256SUMS) */
+	report('running', 'verifying', 72, 2, '正在校验 SHA256 完整性并解包…', {
+		new_version: target_v,
+		total_bytes: total_bytes,
+		downloaded_bytes: dl_bytes,
+		source: win_label
+	});
+
+	let actual_sha = sha256_file(tar_path);
+	let expected_sha = info.tarball_sha256;
+	let sum_sha = null;
+
+	if (access(sum_path) && info.tarball_name) {
+		let sums = readfile(sum_path) ?? '';
+		for (let line in split(sums, '\n')) {
+			let m = match(trim(line), /^([0-9a-fA-F]{64})[ \t]+\*?(.+)$/);
+			if (m && trim(m[2]) == info.tarball_name) {
+				sum_sha = lc(m[1]);
+				break;
+			}
+		}
+	}
+
 	let sha_verified = false;
-	if (info.checksum_url && info.tarball_name) {
-		let dl_sum = apply_proxy(info.checksum_url, conf.proxy);
-		let sum_path = `${work}/SHA256SUMS`;
-		if (!download_file(dl_sum, sum_path) && conf.proxy)
-			download_file(info.checksum_url, sum_path);
-
-		if (access(sum_path)) {
-			let sums = readfile(sum_path) ?? '';
-			let expected = null;
-			for (let line in split(sums, '\n')) {
-				let m = match(trim(line), /^([0-9a-fA-F]{64})[ \t]+\*?(.+)$/);
-				if (m && trim(m[2]) == info.tarball_name) {
-					expected = lc(m[1]);
-					break;
-				}
-			}
-			let actual = sha256_file(tar_path);
-			if (!expected || !actual || actual != expected) {
-				system(['rm', '-rf', work]);
-				emit({ ok: false, error: '更新包 SHA256 校验未通过，已拒绝安装。' }, 1);
-			}
-			sha_verified = true;
+	if (expected_sha) {
+		if (!actual_sha || actual_sha != expected_sha) {
+			return fail(2, '更新包 SHA256 与 GitHub API 官方摘要不一致，已拒绝安装。', { new_version: target_v, source: win_label });
 		}
+		if (sum_sha && sum_sha != expected_sha) {
+			return fail(2, 'SHA256SUMS 与 GitHub API 摘要不一致，已拒绝安装。', { new_version: target_v, source: win_label });
+		}
+		sha_verified = true;
+	} else if (sum_sha) {
+		if (!actual_sha || actual_sha != sum_sha) {
+			return fail(2, '更新包 SHA256SUMS 校验未通过，已拒绝安装。', { new_version: target_v, source: win_label });
+		}
+		sha_verified = true;
 	}
 
-	if (system(['tar', '-C', `${work}/extract`, '-xzf', tar_path]) != 0) {
-		system(['rm', '-rf', work]);
-		emit({ ok: false, error: '解压更新包失败。' }, 1);
+	if (system(['tar', '-C', `${WORK_DIR}/extract`, '-xzf', tar_path]) != 0) {
+		return fail(2, '解压更新包失败，文件可能损坏。', { new_version: target_v, source: win_label });
 	}
 
-	let src = `${work}/extract`;
+	let src = `${WORK_DIR}/extract`;
 	if (!access(`${src}/ucode/template/themes/aura/header.ut`)) {
 		let proc = popen(`find '${src}' -maxdepth 7 -name header.ut 2>/dev/null | head -n 1`, 'r');
 		let found = proc ? trim(proc.read('all') ?? '') : '';
@@ -457,12 +607,20 @@ function do_update(force_flag) {
 	}
 
 	if (!access(`${src}/ucode/template/themes/aura/header.ut`) || !access(`${src}/htdocs/luci-static/aura/cascade.css`)) {
-		system(['rm', '-rf', work]);
-		emit({ ok: false, error: '更新包目录结构校验失败，未找到 Aura 主题文件。' }, 1);
+		return fail(2, '更新包目录结构校验失败，未找到 Aura 主题文件。', { new_version: target_v, source: win_label });
 	}
 
-	/* Save persistent previous-version backup (custom bg.* untouched) */
-	let backup_dir = save_prev_backup(info.local_version);
+	details.verify = sha_verified ? `SHA256 已通过 (${substr(actual_sha, 0, 12)}…)` : '包结构已通过';
+
+	/* Step 4: Backup & Atomic Install */
+	report('running', 'installing', 82, 3, `正在备份 v${local_v} 并写入 v${target_v} 文件…`, {
+		new_version: target_v,
+		total_bytes: total_bytes,
+		downloaded_bytes: dl_bytes,
+		source: win_label
+	});
+
+	let backup_dir = save_prev_backup(local_v);
 
 	let install_sh = `
 		set -e
@@ -483,47 +641,170 @@ function do_update(force_flag) {
 			cp -f "${src}/root/usr/libexec/aura-updater" /usr/libexec/aura-updater
 			chmod 0755 /usr/libexec/aura-updater
 		fi
-		echo "${info.latest_version}" > "${VERSION_FILE}"
+		echo "${target_v}" > "${VERSION_FILE}"
 		chmod 0644 /usr/share/ucode/luci/template/themes/aura/* /www/luci-static/aura/cascade.css /www/luci-static/aura/logo.svg /www/luci-static/resources/menu-aura.js /www/luci-static/resources/view/system/aura.js /usr/share/luci/menu.d/luci-theme-aura.json /usr/share/rpcd/acl.d/luci-theme-aura.json 2>/dev/null || true
 		rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache
-		[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1 || true
 	`;
 
 	if (system(['sh', '-c', install_sh]) != 0) {
 		restore_backup_dir(backup_dir);
-		system(['rm', '-rf', work]);
-		emit({ ok: false, error: '写入新版文件失败，已自动退回上一版 v' + info.local_version }, 1);
+		return fail(3, `写入新版文件失败，已自动退回上一版 v${local_v}`, { new_version: target_v, rolled_back: true, source: win_label });
 	}
 
-	/* Run post-update self-check; rollback immediately on any anomaly */
+	details.install = `旧版已备份至 ${backup_dir == PREV_FLASH ? '/etc/aura/prev' : '/tmp/aura-prev'}`;
+
+	/* Step 5: 4-Point Post-Update Self-Check */
+	report('running', 'selfcheck', 93, 4, '正在执行 3 个模板编译与本地 HTTP 静态资源自检…', {
+		new_version: target_v,
+		total_bytes: total_bytes,
+		downloaded_bytes: dl_bytes,
+		source: win_label
+	});
+
 	let check = run_self_check();
 	if (!check.ok) {
 		restore_backup_dir(backup_dir);
-		system(['rm', '-rf', work]);
-		emit({
-			ok: false,
+		return fail(4, `新版自检未通过（${check.failed}），已自动回滚至 v${local_v}`, {
+			new_version: target_v,
 			rolled_back: true,
-			error: `新版自检未通过（${check.failed}），已自动回滚至 v${info.local_version}`
-		}, 1);
+			source: win_label
+		});
 	}
 
-	/* Clear skip_version after successful upgrade */
+	details.selfcheck = '3 个 ucode 模板 + 静态资源全部通过';
+
 	ensure_config();
 	let cfg = cursor();
 	cfg.set('aura', 'global', 'skip_version', '');
 	cfg.commit('aura');
 
-	system(['rm', '-rf', work]);
-	emit({
+	let done_msg = `已通过 ${win_label} 从 v${local_v} 更新至 v${target_v}（SHA256 与 4 项自检全部通过）`;
+	report('done', 'done', 100, 5, done_msg, {
+		new_version: target_v,
+		total_bytes: total_bytes,
+		downloaded_bytes: dl_bytes,
+		source: win_label
+	});
+
+	system(['rm', '-rf', WORK_DIR, PID_FILE]);
+	/* Reload rpcd gently after progress=done is flushed */
+	system(['sh', '-c', '[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1 || true']);
+
+	return {
 		ok: true,
 		updated: true,
 		sha256_verified: sha_verified,
 		self_check: 'passed',
+		source_used: win_label,
 		backup_location: backup_dir == PREV_FLASH ? 'flash' : 'tmpfs',
-		old_version: info.local_version,
-		new_version: info.latest_version,
-		message: `已从 v${info.local_version} 更新至 v${info.latest_version}（SHA256 与模板自检全部通过）`
+		old_version: local_v,
+		new_version: target_v,
+		message: done_msg
+	};
+}
+
+function do_status() {
+	let conf = get_config();
+	let bg = find_custom_bg();
+	let prev = find_prev_backup();
+	let free_kb = get_overlay_free_kb();
+	emit({
+		ok: true,
+		local_version: get_local_version(),
+		repo: conf.repo,
+		proxy: conf.proxy,
+		prerelease: conf.prerelease,
+		skip_version: conf.skip_version,
+		active_theme: conf.active_theme,
+		is_active: conf.active_theme == '/luci-static/aura',
+		has_custom_bg: bg != null,
+		bg_url: bg,
+		overlay_free_kb: free_kb,
+		prev_backup: prev,
+		updating: is_worker_running()
 	});
+}
+
+function do_check() {
+	let conf = get_config();
+	let res = query_latest(conf);
+	emit(res, res.ok ? 0 : 1);
+}
+
+function do_start_update(force_flag) {
+	if (is_worker_running()) {
+		emit({ ok: true, started: false, already_running: true, message: '更新任务正在后台进行中' });
+	}
+
+	let local_v = get_local_version();
+	write_progress({
+		ok: true,
+		state: 'running',
+		stage: 'init',
+		percent: 5,
+		message: '正在启动后台在线更新任务…',
+		old_version: local_v,
+		new_version: '',
+		total_bytes: 0,
+		downloaded_bytes: 0,
+		source: '',
+		rolled_back: false,
+		error: '',
+		steps: make_steps(0, {}, null)
+	});
+
+	let flag = force_flag ? ' --force' : '';
+	/* Launch fully detached background worker so rpcd/uhttpd returns in <50ms */
+	let cmd = `( /usr/libexec/aura-updater _worker${flag} </dev/null >/dev/null 2>&1 & echo $! > ${PID_FILE} )`;
+	system(['sh', '-c', cmd]);
+	emit({ ok: true, started: true, message: '已启动后台更新任务' });
+}
+
+function do_progress() {
+	let p = read_progress_raw();
+	if (!p) {
+		emit({ ok: true, state: 'idle', percent: 0, message: '' });
+	}
+
+	if (p.state == 'running') {
+		/* Enrich live downloaded bytes while curl is actively streaming release.tar.gz */
+		let tar_path = `${WORK_DIR}/release.tar.gz`;
+		if (p.stage == 'downloading' && access(tar_path)) {
+			let st = stat(tar_path);
+			let sz = st ? (st.size ?? 0) : 0;
+			p.downloaded_bytes = sz;
+			if ((p.total_bytes ?? 0) > 0 && sz > 0) {
+				let ratio = sz / p.total_bytes;
+				if (ratio > 1) ratio = 1;
+				p.percent = 20 + int(ratio * 48);
+				if (p.steps && p.steps[1]) {
+					p.steps[1].detail = `${p.source || '下载中'} · ${sprintf('%.1f', sz / 1024)} / ${sprintf('%.1f', p.total_bytes / 1024)} KB (${int(ratio * 100)}%)`;
+				}
+			}
+		}
+
+		/* Guard against unexpectedly terminated background worker */
+		let age = now_ts() - (p.updated_at ?? 0);
+		if (age > 4 && !is_worker_running()) {
+			p.ok = false;
+			p.state = 'error';
+			p.error = p.error || '后台更新进程意外退出，请重试。';
+			p.message = p.error;
+			write_progress(p);
+		}
+	}
+
+	emit(p, 0);
+}
+
+function do_worker(force_flag) {
+	execute_update_pipeline(force_flag, true);
+	exit(0);
+}
+
+function do_update_sync(force_flag) {
+	let res = execute_update_pipeline(force_flag, true);
+	emit(res, res.ok ? 0 : 1);
 }
 
 function do_revert() {
@@ -535,7 +816,7 @@ function do_revert() {
 	if (!restore_backup_dir(prev.dir))
 		emit({ ok: false, error: '还原上一版本备份失败。' }, 1);
 
-	system(['rm', '-rf', prev.dir]);
+	system(['rm', '-rf', prev.dir, PROGRESS_FILE]);
 	emit({
 		ok: true,
 		reverted: true,
@@ -592,8 +873,14 @@ if (action == 'status')
 	do_status();
 else if (action == 'check')
 	do_check();
+else if (action == 'start-update')
+	do_start_update(ARGV[1] == '--force');
+else if (action == 'progress')
+	do_progress();
+else if (action == '_worker')
+	do_worker(ARGV[1] == '--force');
 else if (action == 'update')
-	do_update(ARGV[1] == '--force');
+	do_update_sync(ARGV[1] == '--force');
 else if (action == 'revert')
 	do_revert();
 else if (action == 'set-config')

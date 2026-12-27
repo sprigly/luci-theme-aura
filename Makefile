@@ -10,7 +10,7 @@ LUCI_DEPENDS:=+luci-base +ucode
 LUCI_PKGARCH:=all
 
 PKG_NAME:=luci-theme-aura
-PKG_VERSION:=1.2.0
+PKG_VERSION:=1.2.1
 PKG_RELEASE:=1
 PKG_LICENSE:=Apache-2.0
 PKG_MAINTAINER:=Liam <z31689@outlook.com>
